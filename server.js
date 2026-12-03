@@ -1,0 +1,160 @@
+// VENDORA CONTROL — serveur d'administration (Render). Node 18+, AUCUNE dépendance.
+// La clé secrète Supabase reste ICI (variables d'environnement Render), jamais dans le navigateur.
+"use strict";
+const http = require("http"), fs = require("fs"), path = require("path"), crypto = require("crypto");
+
+const env = process.env;
+const PORT = Number(env.PORT || 3000);
+const SUPABASE_URL = (env.SUPABASE_URL || "").replace(/\/$/, "");
+const SECRET_KEY = env.SUPABASE_SECRET_KEY || "";
+const ADMIN_USER = env.ADMIN_USER || "";
+const ADMIN_PASSWORD_HASH = env.ADMIN_PASSWORD_HASH || "";   // format  scrypt$sel$hash  (voir tools/make-password-hash.js)
+const SESSION_SECRET = env.SESSION_SECRET || "";
+const SESSION_HOURS = Number(env.SESSION_HOURS || 8);
+const COOKIE = "vc_session";
+const SECURE = env.INSECURE_COOKIES === "1" ? "" : "; Secure";
+const PUBLIC = path.join(__dirname, "public");
+
+const missing = ["SUPABASE_URL", "SUPABASE_SECRET_KEY", "ADMIN_USER", "ADMIN_PASSWORD_HASH", "SESSION_SECRET"].filter(k => !env[k]);
+if (missing.length) { console.error("Variables manquantes : " + missing.join(", ")); process.exit(1); }
+if (SESSION_SECRET.length < 32) { console.error("SESSION_SECRET doit faire au moins 32 caractères."); process.exit(1); }
+
+/* ---------- Sécurité : mot de passe, session, limitation des essais ---------- */
+const sha = s => crypto.createHash("sha256").update(s).digest();
+const safeEq = (a, b) => crypto.timingSafeEqual(sha(String(a)), sha(String(b)));
+function checkPassword(pw) {
+  const [alg, salt, hash] = ADMIN_PASSWORD_HASH.split("$");
+  if (alg !== "scrypt" || !salt || !hash) return false;
+  const got = crypto.scryptSync(String(pw), Buffer.from(salt, "hex"), 64);
+  const want = Buffer.from(hash, "hex");
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+const b64 = b => Buffer.from(b).toString("base64url");
+function sign(payload) { const body = b64(JSON.stringify(payload)); return body + "." + crypto.createHmac("sha256", SESSION_SECRET).update(body).digest("base64url"); }
+function readSession(req) {
+  const c = (req.headers.cookie || "").split(";").map(s => s.trim()).find(s => s.startsWith(COOKIE + "="));
+  if (!c) return null;
+  const [body, mac] = c.slice(COOKIE.length + 1).split(".");
+  if (!body || !mac) return null;
+  const want = crypto.createHmac("sha256", SESSION_SECRET).update(body).digest("base64url");
+  if (!safeEq(mac, want)) return null;
+  try { const p = JSON.parse(Buffer.from(body, "base64url").toString()); return p.exp > Date.now() && p.u === ADMIN_USER ? p : null; } catch { return null; }
+}
+const fails = new Map(); // ip -> {n, until}
+function ip(req) { return (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?").split(",")[0].trim(); }
+function locked(i) { const f = fails.get(i); return f && f.n >= 5 && f.until > Date.now() ? Math.ceil((f.until - Date.now()) / 60000) : 0; }
+function fail(i) { const f = fails.get(i) || { n: 0 }; f.n++; f.until = Date.now() + 15 * 60000; fails.set(i, f); }
+setInterval(() => { const t = Date.now(); for (const [k, v] of fails) if (v.until < t) fails.delete(k); }, 600000).unref();
+
+/* ---------- Supabase (clé secrète, côté serveur uniquement) ---------- */
+const RPC_ALLOW = new Set(["ctl_whoami", "get_payment_info", "admin_set_payment_info", "admin_subscription_overview", "admin_review_subscription_request",
+  "admin_set_subscription", "admin_suspend_subscription", "admin_upsert_plan", "admin_set_plan_enforcement", "admin_commission_overview",
+  "admin_set_commission_settings", "admin_record_commission_payment", "admin_finance_overview", "admin_add_expense", "admin_delete_expense",
+  "admin_set_reinvest_percent", "admin_export_backup", "admin_set_review_status"]);
+const sbHeaders = (extra) => Object.assign({ apikey: SECRET_KEY, Authorization: "Bearer " + SECRET_KEY, "Content-Type": "application/json" }, extra);
+async function sb(pathAndQuery, opts = {}) {
+  const r = await fetch(SUPABASE_URL + pathAndQuery, { ...opts, headers: sbHeaders(opts.headers), signal: AbortSignal.timeout(25000) });
+  const text = await r.text(); let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  return { status: r.status, data, headers: r.headers };
+}
+const LISTS = { // vue -> {table, colonnes affichées, tri}
+  stores:   { table: "stores",   cols: ["id", "owner_id", "name", "slug", "city", "phone", "status", "verified", "created_at"], order: "created_at.desc" },
+  orders:   { table: "orders",   cols: ["id", "order_number", "store_id", "customer_name", "customer_phone", "total_amount", "currency", "status", "payment_status", "payment_method", "delivery_status", "created_at"], order: "created_at.desc" },
+  products: { table: "products", cols: ["id", "store_id", "name", "price", "stock", "status", "updated_at"], order: "updated_at.desc" },
+  reviews:  { table: "product_reviews", cols: ["id", "product_id", "store_id", "rating", "comment", "status", "created_at"], order: "created_at.desc" }
+};
+const pick = (row, cols) => Object.fromEntries(cols.filter(c => c in row).map(c => [c, row[c]]));
+const num = (v, d, min, max) => { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : d; };
+
+async function listView(view, q) {
+  const cfg = LISTS[view]; if (!cfg) return { status: 404, data: { error: "Vue inconnue." } };
+  const limit = num(q.get("limit"), 25, 1, 100), offset = num(q.get("offset"), 0, 0, 1e6);
+  const r = await sb(`/rest/v1/${cfg.table}?select=*&order=${cfg.order}&limit=${limit}&offset=${offset}`, { headers: { Prefer: "count=exact" } });
+  if (r.status >= 400) return { status: 502, data: { error: "Lecture impossible : " + (r.data?.message || r.status), table: cfg.table } };
+  const total = Number((r.headers.get("content-range") || "").split("/")[1]) || 0;
+  return { status: 200, data: { rows: r.data.map(x => pick(x, cfg.cols)), total, limit, offset } };
+}
+async function usersView(q) {
+  const page = num(q.get("page"), 1, 1, 10000), per = 50;
+  const a = await sb(`/auth/v1/admin/users?page=${page}&per_page=${per}`);
+  if (a.status >= 400) return { status: 502, data: { error: "Lecture des utilisateurs impossible : " + (a.data?.msg || a.data?.message || a.status) } };
+  const users = a.data.users || [];
+  let prof = [];
+  if (users.length) { const p = await sb(`/rest/v1/profiles?select=*&id=in.(${users.map(u => u.id).join(",")})`); if (p.status < 400) prof = p.data; }
+  const byId = Object.fromEntries(prof.map(p => [p.id, p]));
+  return { status: 200, data: { page, total: a.data.total ?? null, rows: users.map(u => ({ id: u.id, email: u.email, created_at: u.created_at, last_sign_in_at: u.last_sign_in_at, confirmed: !!u.email_confirmed_at,
+    full_name: byId[u.id]?.full_name || null, phone: byId[u.id]?.phone || null, role: byId[u.id]?.role || null })) } };
+}
+async function count(table, filter = "") {
+  const r = await sb(`/rest/v1/${table}?select=id${filter}&limit=1`, { headers: { Prefer: "count=exact" } });
+  return r.status < 400 ? Number((r.headers.get("content-range") || "").split("/")[1]) || 0 : null;
+}
+async function overview() {
+  const since = new Date(Date.now() - 29 * 864e5).toISOString().slice(0, 10);
+  const [profiles, stores, products, orders, pending, delivered, recent] = await Promise.all([
+    count("profiles"), count("stores"), count("products"), count("orders"), count("orders", "&status=eq.pending"), count("orders", "&status=in.(delivered,completed)"),
+    sb(`/rest/v1/orders?select=created_at,total_amount,status&created_at=gte.${since}&order=created_at.asc&limit=5000`)]);
+  const days = {}; for (let i = 0; i < 30; i++) days[new Date(Date.now() - (29 - i) * 864e5).toISOString().slice(0, 10)] = { orders: 0, sales: 0 };
+  let ok = recent.status < 400;
+  if (ok) for (const o of recent.data) { const d = String(o.created_at).slice(0, 10); if (days[d]) { days[d].orders++; if (["delivered", "completed"].includes(o.status)) days[d].sales += Number(o.total_amount) || 0; } }
+  return { counts: { profiles, stores, products, orders, pending, delivered }, series: ok ? Object.entries(days).map(([date, v]) => ({ date, ...v })) : [], generatedAt: new Date().toISOString() };
+}
+
+/* ---------- HTTP ---------- */
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png" };
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+function send(res, status, body, headers = {}) {
+  res.writeHead(status, Object.assign({ "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
+    "Content-Security-Policy": CSP, "Strict-Transport-Security": "max-age=31536000", "X-Robots-Tag": "noindex, nofollow" }, headers));
+  res.end(body);
+}
+const json = (res, status, obj, h) => send(res, status, JSON.stringify(obj), Object.assign({ "Content-Type": "application/json; charset=utf-8" }, h));
+function readBody(req) { return new Promise((ok, ko) => { let s = ""; req.on("data", c => { s += c; if (s.length > 100000) { ko(new Error("trop gros")); req.destroy(); } }); req.on("end", () => ok(s)); req.on("error", ko); }); }
+function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; try { return new URL(o).host === req.headers.host; } catch { return false; } }
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, "http://x"); const p = url.pathname;
+    if (p === "/healthz") return json(res, 200, { ok: true });
+    if (req.method === "POST" && !sameOrigin(req)) return json(res, 403, { error: "Origine refusée." });
+
+    if (p === "/api/login" && req.method === "POST") {
+      const who = ip(req), wait = locked(who);
+      if (wait) return json(res, 429, { error: `Trop d'essais. Réessayez dans ${wait} minute(s).` });
+      let b = {}; try { b = JSON.parse(await readBody(req)); } catch {}
+      const okUser = safeEq(b.user || "", ADMIN_USER), okPass = checkPassword(b.password || "");
+      if (!(okUser && okPass)) { fail(who); return json(res, 401, { error: "Identifiants incorrects." }); }
+      fails.delete(who);
+      const tok = sign({ u: ADMIN_USER, exp: Date.now() + SESSION_HOURS * 3600e3 });
+      return json(res, 200, { ok: true }, { "Set-Cookie": `${COOKIE}=${tok}; HttpOnly${SECURE}; SameSite=Strict; Path=/; Max-Age=${SESSION_HOURS * 3600}` });
+    }
+    if (p === "/api/logout" && req.method === "POST") return json(res, 200, { ok: true }, { "Set-Cookie": `${COOKIE}=; HttpOnly${SECURE}; SameSite=Strict; Path=/; Max-Age=0` });
+
+    if (p.startsWith("/api/")) {
+      if (!readSession(req)) return json(res, 401, { error: "Session expirée. Reconnectez-vous." });
+      if (p === "/api/me") return json(res, 200, { ok: true, user: ADMIN_USER });
+      if (p === "/api/overview" && req.method === "GET") return json(res, 200, await overview());
+      if (p === "/api/users" && req.method === "GET") { const r = await usersView(url.searchParams); return json(res, r.status, r.data); }
+      if (p.startsWith("/api/list/") && req.method === "GET") { const r = await listView(p.slice(10), url.searchParams); return json(res, r.status, r.data); }
+      if (p.startsWith("/api/rpc/") && req.method === "POST") {
+        const name = p.slice(9);
+        if (!RPC_ALLOW.has(name)) return json(res, 404, { error: "Action inconnue." });
+        let args = {}; try { args = JSON.parse((await readBody(req)) || "{}"); } catch { return json(res, 400, { error: "Requête invalide." }); }
+        if (!args || typeof args !== "object" || Array.isArray(args)) return json(res, 400, { error: "Requête invalide." });
+        const r = await sb("/rest/v1/rpc/" + name, { method: "POST", body: JSON.stringify(args) });
+        if (r.status >= 400) return json(res, r.status === 404 ? 502 : 400, { error: r.data?.message || "Erreur Supabase", code: r.data?.code });
+        return json(res, 200, { data: r.data });
+      }
+      return json(res, 404, { error: "Introuvable." });
+    }
+
+    // fichiers de l'interface (liste fermée)
+    const file = p === "/" ? "index.html" : p.slice(1);
+    if (!/^[a-z0-9.-]+$/i.test(file) || !fs.existsSync(path.join(PUBLIC, file))) return send(res, 404, "Introuvable", { "Content-Type": "text/plain" });
+    return send(res, 200, fs.readFileSync(path.join(PUBLIC, file)), { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream" });
+  } catch (e) {
+    console.error("erreur", e.message);
+    return json(res, 500, { error: "Erreur interne." });
+  }
+});
+server.listen(PORT, () => console.log("VENDORA CONTROL prêt sur le port " + PORT));
