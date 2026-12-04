@@ -116,7 +116,7 @@ function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; tr
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://x"); const p = url.pathname;
-    if (p === "/healthz") return json(res, 200, { ok: true });
+    if (p === "/healthz") return json(res, 200, { ok: true, version: "2026-12-04-grades" });
     if (req.method === "POST" && !sameOrigin(req)) return json(res, 403, { error: "Origine refusée." });
 
     if (p === "/api/login" && req.method === "POST") {
