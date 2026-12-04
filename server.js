@@ -50,7 +50,8 @@ setInterval(() => { const t = Date.now(); for (const [k, v] of fails) if (v.unti
 const RPC_ALLOW = new Set(["ctl_whoami", "get_payment_info", "admin_set_payment_info", "admin_subscription_overview", "admin_review_subscription_request",
   "admin_set_subscription", "admin_suspend_subscription", "admin_upsert_plan", "admin_set_plan_enforcement", "admin_commission_overview",
   "admin_set_commission_settings", "admin_record_commission_payment", "admin_finance_overview", "admin_add_expense", "admin_delete_expense",
-  "admin_set_reinvest_percent", "admin_export_backup", "admin_set_review_status"]);
+  "admin_set_reinvest_percent", "admin_export_backup", "admin_set_review_status",
+  "admin_seller_grades", "admin_set_grade_override", "admin_set_certification", "admin_grade_log", "admin_set_grade_settings"]);
 const sbHeaders = (extra) => Object.assign({ apikey: SECRET_KEY, Authorization: "Bearer " + SECRET_KEY, "Content-Type": "application/json" }, extra);
 async function sb(pathAndQuery, opts = {}) {
   const r = await fetch(SUPABASE_URL + pathAndQuery, { ...opts, headers: sbHeaders(opts.headers), signal: AbortSignal.timeout(25000) });
