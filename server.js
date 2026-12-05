@@ -13,6 +13,9 @@ const SESSION_SECRET = env.SESSION_SECRET || "";
 const SESSION_HOURS = Number(env.SESSION_HOURS || 8);
 const PAY_MODE = env.PAYMENT_MODE === "simulated" ? "simulated" : "off";   // "simulated" = TESTS SEULEMENT : n'importe quel détenteur d'une référence peut « payer » gratuitement
 const WEBHOOK_SECRET = env.PAYMENT_WEBHOOK_SECRET || "";
+// Wave Business (vrai prestataire) : clés fournies dans Render uniquement, jamais dans le navigateur ni dans GitHub.
+const WAVE_KEY = env.WAVE_API_KEY || "", WAVE_SECRET = env.WAVE_WEBHOOK_SECRET || "", WAVE_BASE = env.WAVE_API_BASE || "https://api.wave.com";
+const SITE_URL = (env.SITE_URL || "https://amanijeanvier-svg.github.io/vendora-ai/").replace(/\/?$/, "/");
 const COOKIE = "vc_session";
 const SECURE = env.INSECURE_COOKIES === "1" ? "" : "; Secure";
 const PUBLIC = path.join(__dirname, "public");
@@ -118,7 +121,7 @@ function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; tr
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://x"); const p = url.pathname;
-    if (p === "/healthz") return json(res, 200, { ok: true, version: "2026-12-05-paiements", payment_mode: PAY_MODE, webhook: !!WEBHOOK_SECRET });
+    if (p === "/healthz") return json(res, 200, { ok: true, version: "2026-12-05-wave", payment_mode: PAY_MODE, webhook: !!WEBHOOK_SECRET, wave: !!(WAVE_KEY && WAVE_SECRET) });
     // --- Paiements : confirmation signée du prestataire (sans session ; la signature fait foi) ---
     if (p === "/webhook/generic" && req.method === "POST") {
       if (!WEBHOOK_SECRET) return json(res, 404, { error: "Introuvable." });
@@ -129,6 +132,33 @@ const server = http.createServer(async (req, res) => {
       const r = await sb("/rest/v1/rpc/record_provider_payment", { method: "POST", body: JSON.stringify({ p_provider: "generic", p_event_id: String(e.event_id || ""), p_reference: String(e.reference || ""),
         p_amount: Number(e.amount), p_status: String(e.status || ""), p_txid: String(e.txid || ""), p_payload: e }) });
       return json(res, r.status >= 400 ? 500 : 200, r.status >= 400 ? { error: "Erreur." } : { ok: true, outcome: r.data && r.data.outcome });
+    }
+    // --- Wave : confirmation signée (Wave-Signature : t=<horodatage>,v1=<HMAC-SHA256(horodatage + corps)>) ---
+    if (p === "/webhook/wave" && req.method === "POST") {
+      if (!WAVE_SECRET) return json(res, 404, { error: "Introuvable." });
+      const raw = await readBody(req), hdr = String(req.headers["wave-signature"] || "");
+      const t = (/(?:^|,)t=(\d+)/.exec(hdr) || [])[1], sigs = [...hdr.matchAll(/v1=([0-9a-f]+)/g)].map(m => m[1]);
+      const want = t ? crypto.createHmac("sha256", WAVE_SECRET).update(t + raw).digest("hex") : "";
+      const fresh = t && Math.abs(Date.now() / 1000 - Number(t)) <= 300;
+      if (!fresh || !sigs.some(x => safeEq(x, want))) return json(res, 401, { error: "Signature invalide." });
+      let ev; try { ev = JSON.parse(raw); } catch { return json(res, 400, { error: "Requête invalide." }); }
+      const d = ev.data || {}, done = ev.type === "checkout.session.completed" && d.payment_status === "succeeded" && d.currency === "XOF", bad = ev.type === "checkout.session.payment_failed";
+      if (!(done || bad) || !d.client_reference) return json(res, 200, { ok: true, ignored: true });
+      const r = await sb("/rest/v1/rpc/record_provider_payment", { method: "POST", body: JSON.stringify({ p_provider: "wave", p_event_id: String(ev.id || ""), p_reference: String(d.client_reference),
+        p_amount: Number(d.amount), p_status: done ? "paid" : "failed", p_txid: String(d.transaction_id || d.id || ""), p_payload: ev }) });
+      return json(res, r.status >= 400 ? 500 : 200, r.status >= 400 ? { error: "Erreur." } : { ok: true, outcome: r.data && r.data.outcome });
+    }
+    // --- Paiement réel Wave : /pay/<référence> crée la session (montant lu dans la base) puis redirige vers Wave ---
+    if (p.startsWith("/pay/") && req.method === "GET" && PAY_MODE !== "simulated" && WAVE_KEY && WAVE_SECRET) {
+      const who = ip(req); if (locked(who)) return send(res, 429, "Trop d'essais.", { "Content-Type": "text/plain" });
+      const ref = decodeURIComponent(p.slice(5));
+      const lk = await sb("/rest/v1/rpc/server_payment_lookup", { method: "POST", body: JSON.stringify({ p_reference: ref }) });
+      if (!lk.data || lk.data.status !== "created") { fail(who); return send(res, 404, "Paiement introuvable ou déjà traité.", { "Content-Type": "text/plain; charset=utf-8" }); }
+      const w = await fetch(WAVE_BASE + "/v1/checkout/sessions", { method: "POST", headers: { Authorization: "Bearer " + WAVE_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ amount: String(lk.data.amount_xof), currency: "XOF", client_reference: lk.data.reference, success_url: SITE_URL + "?paiement=ok", error_url: SITE_URL + "?paiement=erreur" }), signal: AbortSignal.timeout(20000) }).catch(() => null);
+      const wd = w && w.ok ? await w.json().catch(() => null) : null;
+      if (!wd || !/^https:\/\//.test(wd.wave_launch_url || "")) return send(res, 502, "Wave est momentanément indisponible. Réessayez dans quelques minutes.", { "Content-Type": "text/plain; charset=utf-8" });
+      return send(res, 302, "", { Location: wd.wave_launch_url });
     }
     // --- Paiement SIMULÉ (tests) : désactivé par défaut ---
     if (p.startsWith("/pay-api/") || p.startsWith("/pay/")) {
