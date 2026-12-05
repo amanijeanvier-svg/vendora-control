@@ -62,3 +62,20 @@
     }
   } };
 })();
+
+/* VENDORA CONTROL — paiements en ligne (chargé avant vc-nav.js) */
+(function () {
+  "use strict";
+  const VC = window.VC, { XOF, NUM, DT, h, add, rpc, kpi, pill, table, card, VIEWS } = VC;
+  const ST = { paid: ["Payé", "ok"], created: ["En attente", "warn"], failed: ["Refusé", "bad"], expired: ["Expiré", ""], cancelled: ["Annulé", ""] };
+  const OUT = { amount_mismatch: "Montant différent de la formule : non activé", unknown_reference: "Référence inconnue", missing_txid: "Identifiant de transaction manquant", failed: "Refusé par le prestataire" };
+  VIEWS.pay = { title: "Paiements", icon: "₣", async render(root) {
+    const d = await rpc("admin_payments_overview"), k = d.kpis || {}, g = h("div", "grid kpis");
+    add(g, kpi("Paiements reçus", NUM(k.paid_count), "abonnements payés en ligne", "ok"), kpi("Total encaissé", XOF(k.paid_total), "paiements en ligne confirmés"), kpi("En attente", NUM(k.waiting), "liens ouverts, non payés"), kpi("Anomalies", NUM(k.problems), "à vérifier ci-dessous", k.problems > 0 ? "warn" : ""));
+    const c1 = card("Paiements en ligne", "Chaque paiement confirmé active la formule automatiquement. Aucune action manuelle n'est nécessaire.");
+    c1.append(table(["Date", "Boutique", "Formule", "Montant", "Statut", "Réf.", "Note"], (d.payments || []).map(x => [DT(x.created_at), x.store_name, x.plan_name, XOF(x.amount_xof), pill((ST[x.status] || [x.status, ""])[0], (ST[x.status] || [0, ""])[1]), x.reference, x.note || ""]), "Aucun paiement en ligne pour le moment."));
+    const c2 = card("Anomalies", "Paiements reçus mais refusés par les contrôles (montant faux, référence inconnue…). Rien n'a été activé.");
+    c2.append(table(["Date", "Prestataire", "Référence", "Problème"], (d.problems || []).map(x => [DT(x.created_at), x.provider, x.reference || "—", OUT[x.outcome] || x.outcome]), "Aucune anomalie."));
+    root.append(g, c1, c2);
+  } };
+})();
