@@ -11,6 +11,8 @@ const ADMIN_USER = env.ADMIN_USER || "";
 const ADMIN_PASSWORD_HASH = env.ADMIN_PASSWORD_HASH || "";   // format  scrypt$sel$hash  (voir tools/make-password-hash.js)
 const SESSION_SECRET = env.SESSION_SECRET || "";
 const SESSION_HOURS = Number(env.SESSION_HOURS || 8);
+const PAY_MODE = env.PAYMENT_MODE === "simulated" ? "simulated" : "off";   // "simulated" = TESTS SEULEMENT : n'importe quel détenteur d'une référence peut « payer » gratuitement
+const WEBHOOK_SECRET = env.PAYMENT_WEBHOOK_SECRET || "";
 const COOKIE = "vc_session";
 const SECURE = env.INSECURE_COOKIES === "1" ? "" : "; Secure";
 const PUBLIC = path.join(__dirname, "public");
@@ -51,7 +53,7 @@ const RPC_ALLOW = new Set(["ctl_whoami", "get_payment_info", "admin_set_payment_
   "admin_set_subscription", "admin_suspend_subscription", "admin_upsert_plan", "admin_set_plan_enforcement", "admin_commission_overview",
   "admin_set_commission_settings", "admin_record_commission_payment", "admin_finance_overview", "admin_add_expense", "admin_delete_expense",
   "admin_set_reinvest_percent", "admin_export_backup", "admin_set_review_status",
-  "admin_seller_grades", "admin_set_grade_override", "admin_set_certification", "admin_grade_log", "admin_set_grade_settings"]);
+  "admin_payments_overview", "admin_seller_grades", "admin_set_grade_override", "admin_set_certification", "admin_grade_log", "admin_set_grade_settings"]);
 const sbHeaders = (extra) => Object.assign({ apikey: SECRET_KEY, Authorization: "Bearer " + SECRET_KEY, "Content-Type": "application/json" }, extra);
 async function sb(pathAndQuery, opts = {}) {
   const r = await fetch(SUPABASE_URL + pathAndQuery, { ...opts, headers: sbHeaders(opts.headers), signal: AbortSignal.timeout(25000) });
@@ -116,7 +118,38 @@ function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; tr
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://x"); const p = url.pathname;
-    if (p === "/healthz") return json(res, 200, { ok: true, version: "2026-12-04-grades" });
+    if (p === "/healthz") return json(res, 200, { ok: true, version: "2026-12-05-paiements", payment_mode: PAY_MODE, webhook: !!WEBHOOK_SECRET });
+    // --- Paiements : confirmation signée du prestataire (sans session ; la signature fait foi) ---
+    if (p === "/webhook/generic" && req.method === "POST") {
+      if (!WEBHOOK_SECRET) return json(res, 404, { error: "Introuvable." });
+      const raw = await readBody(req), mac = String(req.headers["x-signature"] || "");
+      const want = crypto.createHmac("sha256", WEBHOOK_SECRET).update(raw).digest("hex");
+      if (!mac || !safeEq(mac, want)) return json(res, 401, { error: "Signature invalide." });
+      let e; try { e = JSON.parse(raw); } catch { return json(res, 400, { error: "Requête invalide." }); }
+      const r = await sb("/rest/v1/rpc/record_provider_payment", { method: "POST", body: JSON.stringify({ p_provider: "generic", p_event_id: String(e.event_id || ""), p_reference: String(e.reference || ""),
+        p_amount: Number(e.amount), p_status: String(e.status || ""), p_txid: String(e.txid || ""), p_payload: e }) });
+      return json(res, r.status >= 400 ? 500 : 200, r.status >= 400 ? { error: "Erreur." } : { ok: true, outcome: r.data && r.data.outcome });
+    }
+    // --- Paiement SIMULÉ (tests) : désactivé par défaut ---
+    if (p.startsWith("/pay-api/") || p.startsWith("/pay/")) {
+      if (PAY_MODE !== "simulated") return send(res, 404, "Introuvable", { "Content-Type": "text/plain" });
+      if (p.startsWith("/pay/")) return send(res, 200, fs.readFileSync(path.join(PUBLIC, "pay.html")), { "Content-Type": TYPES[".html"] });
+      const who = ip(req); if (locked(who)) return json(res, 429, { error: "Trop d'essais." });
+      if (p === "/pay-api/info" && req.method === "GET") {
+        const r = await sb("/rest/v1/rpc/server_payment_lookup", { method: "POST", body: JSON.stringify({ p_reference: url.searchParams.get("ref") || "" }) });
+        if (!r.data) { fail(who); return json(res, 404, { error: "Paiement introuvable." }); } return json(res, 200, r.data);
+      }
+      if (p === "/pay-api/confirm" && req.method === "POST" && sameOrigin(req)) {
+        let b = {}; try { b = JSON.parse(await readBody(req)); } catch {}
+        const lk = await sb("/rest/v1/rpc/server_payment_lookup", { method: "POST", body: JSON.stringify({ p_reference: b.reference || "" }) });
+        if (!lk.data) { fail(who); return json(res, 404, { error: "Paiement introuvable." }); }
+        const ok = b.result !== "failed", id = "sim-" + crypto.randomBytes(8).toString("hex");
+        const r = await sb("/rest/v1/rpc/record_provider_payment", { method: "POST", body: JSON.stringify({ p_provider: "simulated", p_event_id: id, p_reference: lk.data.reference,
+          p_amount: lk.data.amount_xof, p_status: ok ? "paid" : "failed", p_txid: ok ? id : "", p_payload: { simulated: true } }) });
+        return json(res, 200, { outcome: r.data && r.data.outcome });
+      }
+      return json(res, 404, { error: "Introuvable." });
+    }
     if (req.method === "POST" && !sameOrigin(req)) return json(res, 403, { error: "Origine refusée." });
 
     if (p === "/api/login" && req.method === "POST") {
