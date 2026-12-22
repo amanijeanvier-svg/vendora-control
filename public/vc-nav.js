@@ -4,7 +4,7 @@
   const VC = window.VC, { $, XOF, NUM, DAY, DT, METHOD, h, add, call, rpc, toast, act, kpi, pill, table, card, btn, field, input, select, form, submit, VIEWS } = VC;
   /* ---------- navigation ---------- */
   if (!VIEWS.grades) VIEWS.grades = { title: "Grades & BUSINESS", icon: "★", async render(root) { root.append(card("Écran non chargé", "", h("p", "msg", "Le fichier vc-d.js du serveur est ancien ou a une erreur. Écrans chargés : " + Object.keys(VIEWS).join(", ")))); } };
-  const ORDER = ["overview", "subs", "pay", "grades", "stores", "orders", "products", "users", "comm", "fin", "sys"].filter(k => VIEWS[k]);
+  const ORDER = ["overview", "subs", "links", "pay", "grades", "stores", "orders", "products", "users", "comm", "fin", "sys"].filter(k => VIEWS[k]);
   let current = "overview";
   async function render(name) {
     current = name; const v = VIEWS[name];
