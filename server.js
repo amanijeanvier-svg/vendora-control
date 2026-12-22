@@ -128,7 +128,7 @@ function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; tr
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://x"); const p = url.pathname;
-    if (p === "/healthz") return json(res, 200, { ok: true, version: "2026-12-22-liens-paiement", payment_mode: PAY_MODE, webhook: !!WEBHOOK_SECRET, wave: !!(WAVE_KEY && WAVE_SECRET), fedapay: !!FEDA_KEY, fedapay_env: FEDA_KEY ? (FEDA_BASE.includes("sandbox") ? "sandbox" : "live") : null, provider: PROVIDER || null });
+    if (p === "/healthz") return json(res, 200, { ok: true, version: "2026-12-22-liens-wave", payment_mode: PAY_MODE, webhook: !!WEBHOOK_SECRET, wave: !!(WAVE_KEY && WAVE_SECRET), fedapay: !!FEDA_KEY, fedapay_env: FEDA_KEY ? (FEDA_BASE.includes("sandbox") ? "sandbox" : "live") : null, provider: PROVIDER || null });
     // --- Paiements : confirmation signée du prestataire (sans session ; la signature fait foi) ---
     if (p === "/webhook/generic" && req.method === "POST") {
       if (!WEBHOOK_SECRET) return json(res, 404, { error: "Introuvable." });
@@ -272,6 +272,10 @@ const server = http.createServer(async (req, res) => {
         if (!RPC_ALLOW.has(name)) return json(res, 404, { error: "Action inconnue." });
         let args = {}; try { args = JSON.parse((await readBody(req)) || "{}"); } catch { return json(res, 400, { error: "Requête invalide." }); }
         if (!args || typeof args !== "object" || Array.isArray(args)) return json(res, 400, { error: "Requête invalide." });
+        if (name === "admin_set_payment_link") {
+          let host = ""; try { const u = new URL(String(args.p_url || "").trim()); if (u.protocol === "https:" && !u.username && !u.password) host = u.hostname.toLowerCase(); } catch {}
+          if (!(host === "wave.com" || host.endsWith(".wave.com"))) return json(res, 400, { error: "Ce n'est pas un lien Wave. Collez le lien de paiement créé dans Wave Business (il commence par https://pay.wave.com/)." });
+        }
         const r = await sb("/rest/v1/rpc/" + name, { method: "POST", body: JSON.stringify(args) });
         if (r.status >= 400) return json(res, r.status === 404 ? 502 : 400, { error: r.data?.message || "Erreur Supabase", code: r.data?.code });
         return json(res, 200, { data: r.data });
