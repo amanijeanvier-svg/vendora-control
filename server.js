@@ -17,7 +17,9 @@ const WEBHOOK_SECRET = env.PAYMENT_WEBHOOK_SECRET || "";
 const WAVE_KEY = env.WAVE_API_KEY || "", WAVE_SECRET = env.WAVE_WEBHOOK_SECRET || "", WAVE_BASE = env.WAVE_API_BASE || "https://api.wave.com";
 // FedaPay : la confirmation est TOUJOURS revérifiée auprès de FedaPay avec votre clé secrète (le webhook ne sert que de signal).
 const FEDA_KEY = env.FEDAPAY_SECRET_KEY || "", FEDA_BASE = env.FEDAPAY_API_BASE || (env.FEDAPAY_ENV === "live" ? "https://api.fedapay.com/v1" : "https://sandbox-api.fedapay.com/v1");
-const PROVIDER = env.PAYMENT_PROVIDER === "fedapay" ? (FEDA_KEY ? "fedapay" : "") : env.PAYMENT_PROVIDER === "wave" ? (WAVE_KEY && WAVE_SECRET ? "wave" : "") : (WAVE_KEY && WAVE_SECRET ? "wave" : FEDA_KEY ? "fedapay" : "");
+const PROVIDER = env.PAYMENT_PROVIDER === "fedapay" ? (FEDA_KEY ? "fedapay" : "") : env.PAYMENT_PROVIDER === "wave" ? (WAVE_KEY ? "wave" : "") : (WAVE_KEY ? "wave" : FEDA_KEY ? "fedapay" : "");   // Wave : la clé suffit (le secret du webhook est un renfort)
+const txByRef = new Map();   // référence VP-… -> id de transaction FedaPay (secours si FedaPay ne renvoie pas l'id au retour)
+const ownBase = req => (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || ("https://" + String(req.headers.host || "").replace(/[^a-zA-Z0-9.:-]/g, ""))).replace(/\/+$/, "");
 let fedaHits = [];   // limite : 60 webhooks FedaPay par minute (chacun déclenche un appel sortant)
 const SITE_URL = (env.SITE_URL || "https://amanijeanvier-svg.github.io/vendora-ai/").replace(/\/?$/, "/");
 const COOKIE = "vc_session";
@@ -60,7 +62,8 @@ const RPC_ALLOW = new Set(["ctl_whoami", "get_payment_info", "admin_set_payment_
   "admin_set_subscription", "admin_suspend_subscription", "admin_upsert_plan", "admin_set_plan_enforcement", "admin_commission_overview",
   "admin_set_commission_settings", "admin_record_commission_payment", "admin_finance_overview", "admin_add_expense", "admin_delete_expense",
   "admin_set_reinvest_percent", "admin_export_backup", "admin_set_review_status",
-  "admin_payments_overview", "admin_seller_grades", "admin_set_grade_override", "admin_set_certification", "admin_grade_log", "admin_set_grade_settings"]);
+  "admin_payments_overview", "admin_seller_grades", "admin_set_grade_override", "admin_set_certification", "admin_grade_log", "admin_set_grade_settings",
+  "admin_payment_link_requests", "admin_set_payment_link", "admin_decide_payment_link"]);
 const sbHeaders = (extra) => Object.assign({ apikey: SECRET_KEY, Authorization: "Bearer " + SECRET_KEY, "Content-Type": "application/json" }, extra);
 async function sb(pathAndQuery, opts = {}) {
   const r = await fetch(SUPABASE_URL + pathAndQuery, { ...opts, headers: sbHeaders(opts.headers), signal: AbortSignal.timeout(25000) });
@@ -125,7 +128,7 @@ function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; tr
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://x"); const p = url.pathname;
-    if (p === "/healthz") return json(res, 200, { ok: true, version: "2026-12-06-fedapay", payment_mode: PAY_MODE, webhook: !!WEBHOOK_SECRET, wave: !!(WAVE_KEY && WAVE_SECRET), fedapay: !!FEDA_KEY, fedapay_env: FEDA_KEY ? (FEDA_BASE.includes("sandbox") ? "sandbox" : "live") : null, provider: PROVIDER || null });
+    if (p === "/healthz") return json(res, 200, { ok: true, version: "2026-12-22-liens-paiement", payment_mode: PAY_MODE, webhook: !!WEBHOOK_SECRET, wave: !!(WAVE_KEY && WAVE_SECRET), fedapay: !!FEDA_KEY, fedapay_env: FEDA_KEY ? (FEDA_BASE.includes("sandbox") ? "sandbox" : "live") : null, provider: PROVIDER || null });
     // --- Paiements : confirmation signée du prestataire (sans session ; la signature fait foi) ---
     if (p === "/webhook/generic" && req.method === "POST") {
       if (!WEBHOOK_SECRET) return json(res, 404, { error: "Introuvable." });
@@ -159,7 +162,7 @@ const server = http.createServer(async (req, res) => {
       const lk = await sb("/rest/v1/rpc/server_payment_lookup", { method: "POST", body: JSON.stringify({ p_reference: ref }) });
       if (!lk.data || lk.data.status !== "created") { fail(who); return send(res, 404, "Paiement introuvable ou déjà traité.", { "Content-Type": "text/plain; charset=utf-8" }); }
       const w = await fetch(WAVE_BASE + "/v1/checkout/sessions", { method: "POST", headers: { Authorization: "Bearer " + WAVE_KEY, "Content-Type": "application/json" },
-        body: JSON.stringify({ amount: String(lk.data.amount_xof), currency: "XOF", client_reference: lk.data.reference, success_url: SITE_URL + "?paiement=ok", error_url: SITE_URL + "?paiement=erreur" }), signal: AbortSignal.timeout(20000) }).catch(() => null);
+        body: JSON.stringify({ amount: String(lk.data.amount_xof), currency: "XOF", client_reference: lk.data.reference, success_url: ownBase(req) + "/pay-return/" + encodeURIComponent(lk.data.reference), error_url: SITE_URL + "?paiement=erreur" }), signal: AbortSignal.timeout(20000) }).catch(() => null);
       const wd = w && w.ok ? await w.json().catch(() => null) : null;
       if (!wd || !/^https:\/\//.test(wd.wave_launch_url || "")) return send(res, 502, "Wave est momentanément indisponible. Réessayez dans quelques minutes.", { "Content-Type": "text/plain; charset=utf-8" });
       return send(res, 302, "", { Location: wd.wave_launch_url });
@@ -173,10 +176,41 @@ const server = http.createServer(async (req, res) => {
       const lk = await sb("/rest/v1/rpc/server_payment_lookup", { method: "POST", body: JSON.stringify({ p_reference: decodeURIComponent(p.slice(5)) }) });
       if (!lk.data || lk.data.status !== "created") { fail(who); return send(res, 404, "Paiement introuvable ou déjà traité.", { "Content-Type": "text/plain; charset=utf-8" }); }
       const t = tx(await feda("POST", "/transactions", { description: "Abonnement VENDORA " + lk.data.plan_name, amount: Number(lk.data.amount_xof), currency: { iso: "XOF" },
-        callback_url: SITE_URL + "?paiement=ok", custom_metadata: { reference: lk.data.reference } }));
+        callback_url: ownBase(req) + "/pay-return/" + encodeURIComponent(lk.data.reference), custom_metadata: { reference: lk.data.reference } }));
+      if (t && t.id) { if (txByRef.size > 500) txByRef.clear(); txByRef.set(String(lk.data.reference), String(t.id)); }
       const tk = t && t.id ? await feda("POST", "/transactions/" + encodeURIComponent(t.id) + "/token") : null;
       if (!tk || !/^https:\/\//.test(tk.url || "")) return send(res, 502, "Le service de paiement est momentanément indisponible. Réessayez dans quelques minutes.", { "Content-Type": "text/plain; charset=utf-8" });
       return send(res, 302, "", { Location: tk.url });
+    }
+    // --- Retour du client après paiement : le serveur REVÉRIFIE auprès de FedaPay (sert aussi quand le webhook n'est pas encore disponible) ---
+    if (p.startsWith("/pay-return/") && req.method === "GET" && PROVIDER === "wave") {
+      const goto = k => send(res, 302, "", { Location: SITE_URL + "?paiement=" + k });
+      const now = Date.now(); fedaHits = fedaHits.filter(x => now - x < 60000); if (fedaHits.length >= 60) return goto("attente"); fedaHits.push(now);
+      let ref; try { ref = decodeURIComponent(p.slice(12)); } catch { return goto("erreur"); }
+      const w = await fetch(WAVE_BASE + "/v1/checkout/sessions/search?client_reference=" + encodeURIComponent(ref), { headers: { Authorization: "Bearer " + WAVE_KEY }, signal: AbortSignal.timeout(20000) }).catch(() => null);
+      const wd = w && w.ok ? await w.json().catch(() => null) : null;
+      const list = Array.isArray(wd) ? wd : wd && (wd.result || wd.data || wd.items) || [];
+      const s = (Array.isArray(list) ? list : []).find(x => x && x.client_reference === ref && x.payment_status === "succeeded" && x.currency === "XOF");   // Wave a confirmé OUR référence, en XOF
+      if (!s) return goto("attente");
+      const r = await sb("/rest/v1/rpc/record_provider_payment", { method: "POST", body: JSON.stringify({ p_provider: "wave", p_event_id: "return-" + String(s.id || ref), p_reference: ref,
+        p_amount: Number(s.amount), p_status: "paid", p_txid: String(s.transaction_id || s.id || ""), p_payload: { name: "return", id: s.id } }) });
+      return goto(r.status >= 400 ? "attente" : "ok");
+    }
+    if (p.startsWith("/pay-return/") && req.method === "GET" && PROVIDER === "fedapay") {
+      const goto = k => send(res, 302, "", { Location: SITE_URL + "?paiement=" + k });
+      const now = Date.now(); fedaHits = fedaHits.filter(x => now - x < 60000); if (fedaHits.length >= 60) return goto("attente"); fedaHits.push(now);
+      let ref; try { ref = decodeURIComponent(p.slice(12)); } catch { return goto("erreur"); }
+      const qid = new URL(req.url, "http://x").searchParams.get("id");
+      const id = /^\d{1,15}$/.test(String(qid)) ? String(qid) : txByRef.get(ref);
+      if (!id) return goto("attente");
+      const t = tx(await feda("GET", "/transactions/" + id));
+      if (!t || !t.id || !t.custom_metadata || t.custom_metadata.reference !== ref) return goto("attente");   // la transaction doit porter NOTRE référence
+      const st = String(t.status || "");
+      const status = st === "approved" || st === "transferred" ? "paid" : st === "declined" || st === "canceled" || st === "refunded" ? "failed" : "";
+      if (!status) return goto("attente");
+      const r = await sb("/rest/v1/rpc/record_provider_payment", { method: "POST", body: JSON.stringify({ p_provider: "fedapay", p_event_id: "tx-" + t.id + "-" + st, p_reference: ref,
+        p_amount: Number(t.amount), p_status: status, p_txid: String(t.id), p_payload: { name: "return", id: t.id, status: st } }) });
+      return goto(r.status >= 400 ? "attente" : status === "paid" ? "ok" : "erreur");
     }
     if (p === "/webhook/fedapay" && req.method === "POST") {
       if (!FEDA_KEY) return json(res, 404, { error: "Introuvable." });
