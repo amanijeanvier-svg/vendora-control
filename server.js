@@ -52,6 +52,8 @@ function readSession(req) {
   try { const p = JSON.parse(Buffer.from(body, "base64url").toString()); return p.exp > Date.now() && p.u === ADMIN_USER ? p : null; } catch { return null; }
 }
 const fails = new Map(); // ip -> {n, until}
+/* Plafond global de connexion : l'en-tête d'adresse peut être falsifié, ce compteur ne dépend pas de lui. */
+let loginFails = [];
 function ip(req) { return (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?").split(",")[0].trim(); }
 function locked(i) { const f = fails.get(i); return f && f.n >= 5 && f.until > Date.now() ? Math.ceil((f.until - Date.now()) / 60000) : 0; }
 function fail(i) { const f = fails.get(i) || { n: 0 }; f.n++; f.until = Date.now() + 15 * 60000; fails.set(i, f); }
@@ -250,11 +252,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && !sameOrigin(req)) return json(res, 403, { error: "Origine refusée." });
 
     if (p === "/api/login" && req.method === "POST") {
-      const who = ip(req), wait = locked(who);
+      const who = ip(req);
+      loginFails = loginFails.filter(t => t > Date.now() - 15 * 60000);
+      const wait = locked(who) || (loginFails.length >= 10 ? Math.ceil((loginFails[0] + 15 * 60000 - Date.now()) / 60000) : 0);
       if (wait) return json(res, 429, { error: `Trop d'essais. Réessayez dans ${wait} minute(s).` });
       let b = {}; try { b = JSON.parse(await readBody(req)); } catch {}
       const okUser = safeEq(b.user || "", ADMIN_USER), okPass = checkPassword(b.password || "");
-      if (!(okUser && okPass)) { fail(who); return json(res, 401, { error: "Identifiants incorrects." }); }
+      if (!(okUser && okPass)) { fail(who); loginFails.push(Date.now()); return json(res, 401, { error: "Identifiants incorrects." }); }
       fails.delete(who);
       const tok = sign({ u: ADMIN_USER, exp: Date.now() + SESSION_HOURS * 3600e3 });
       return json(res, 200, { ok: true }, { "Set-Cookie": `${COOKIE}=${tok}; HttpOnly${SECURE}; SameSite=Strict; Path=/; Max-Age=${SESSION_HOURS * 3600}` });
