@@ -33,5 +33,35 @@
     const c2 = card("Historique");
     c2.append(table(["Date", "Boutique", "Formule", "Montant", "Réf.", "Statut"], L.filter(x => !open.includes(x)).map(x => [DT(x.created_at), x.store_name, x.plan_name, XOF(x.amount_xof), x.reference, pill(ST[x.status][0], ST[x.status][1])]), "Rien pour l'instant."));
     root.append(c1, c2);
+    try { root.append(...await commissions()); }
+    catch (e) { root.append(card("Commissions à encaisser", "", h("p", "msg", "Exécutez d'abord le SQL 014 dans Supabase. (" + (e.message || "erreur") + ")"))); }
   } };
+
+  const CST = { requested: ["À traiter : créer le lien", "warn"], link_sent: ["Lien envoyé", ""], paid_declared: ["Paiement annoncé", "warn"], confirmed: ["Reçu", "ok"], rejected: ["Refusé", ""], cancelled: ["Annulé", ""] };
+  async function commissions() {
+    const data = await rpc("admin_commission_links"), L = data.requests || [];
+    const open = L.filter(x => ["requested", "link_sent", "paid_declared"].includes(x.status));
+    const c1 = card("Commissions à encaisser", "Le vendeur demande un lien (ou paie à votre numéro avec la référence). Vérifiez l'argent reçu avant de confirmer.");
+    const min = input("number", data.min_amount, { min: 0, step: 50, required: "" });
+    c1.append(form(() => act(async () => { await rpc("admin_set_commission_min", { p_amount: Number(min.value) }); VC.render("links"); }, "Montant minimum enregistré."), field("Montant minimum à payer (FCFA)", min), submit("Enregistrer le minimum")));
+    if (!open.length) c1.append(h("p", "muted", "Aucune commission en cours de paiement."));
+    open.forEach(x => {
+      const box = h("div", "card"), t = h("p", "", "");
+      t.append(h("strong", "", x.store_name), document.createTextNode("  "), pill(CST[x.status][0], CST[x.status][1]));
+      box.append(t, h("p", "muted", XOF(x.amount_xof) + " · Réf. " + x.reference + " · " + (x.owner_email || "") + " · " + DT(x.created_at)));
+      if (x.payer_note) box.append(h("p", "", "Note du vendeur : " + x.payer_note));
+      if (x.status !== "paid_declared") {
+        const u = input("url", x.payment_url || "", { placeholder: "https://pay.wave.com/…", maxlength: 600, required: "" });
+        box.append(form(() => act(async () => { await rpc("admin_set_commission_link", { p_id: x.id, p_url: u.value.trim() }); VC.render("links"); }, "Lien enregistré : le vendeur le voit."), field("Lien de paiement Wave", u), submit(x.status === "link_sent" ? "Modifier le lien" : "Envoyer le lien")));
+      }
+      const row = h("div", "row-actions");
+      const decide = async (ok, method) => { await rpc("admin_decide_commission", { p_id: x.id, p_confirm: ok, p_method: method }); VC.render("links"); };
+      [["Reçu par Wave", "wave"], ["Reçu par Orange Money", "orange_money"], ["Reçu par MTN", "mtn_momo"]].forEach(m => row.append(btn(m[0], () => act(async () => { if (confirm("Avez-vous vérifié que " + XOF(x.amount_xof) + " (réf. " + x.reference + ") sont bien arrivés ?")) await decide(true, m[1]); }, "Enregistré."), "btn primary")));
+      row.append(btn("Refuser", () => act(async () => { if (confirm("Refuser cette demande ? Le montant restera à payer.")) await decide(false, "wave"); }, "Demande refusée.")));
+      box.append(row); c1.append(box);
+    });
+    const c2 = card("Historique des commissions");
+    c2.append(table(["Date", "Boutique", "Montant", "Réf.", "Statut"], L.filter(x => !open.includes(x)).map(x => [DT(x.created_at), x.store_name, XOF(x.amount_xof), x.reference, pill(CST[x.status][0], CST[x.status][1])]), "Rien pour l'instant."));
+    return [c1, c2];
+  }
 })();
