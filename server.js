@@ -65,7 +65,8 @@ const RPC_ALLOW = new Set(["ctl_whoami", "get_payment_info", "admin_set_payment_
   "admin_set_commission_settings", "admin_record_commission_payment", "admin_finance_overview", "admin_add_expense", "admin_delete_expense",
   "admin_set_reinvest_percent", "admin_export_backup", "admin_set_review_status",
   "admin_payments_overview", "admin_seller_grades", "admin_set_grade_override", "admin_set_certification", "admin_grade_log", "admin_set_grade_settings",
-  "admin_payment_link_requests", "admin_set_payment_link", "admin_decide_payment_link"]);
+  "admin_payment_link_requests", "admin_set_payment_link", "admin_decide_payment_link",
+  "admin_commission_links", "admin_set_commission_min", "admin_set_commission_link", "admin_decide_commission"]);
 const sbHeaders = (extra) => Object.assign({ apikey: SECRET_KEY, Authorization: "Bearer " + SECRET_KEY, "Content-Type": "application/json" }, extra);
 async function sb(pathAndQuery, opts = {}) {
   const r = await fetch(SUPABASE_URL + pathAndQuery, { ...opts, headers: sbHeaders(opts.headers), signal: AbortSignal.timeout(25000) });
@@ -276,7 +277,7 @@ const server = http.createServer(async (req, res) => {
         if (!RPC_ALLOW.has(name)) return json(res, 404, { error: "Action inconnue." });
         let args = {}; try { args = JSON.parse((await readBody(req)) || "{}"); } catch { return json(res, 400, { error: "Requête invalide." }); }
         if (!args || typeof args !== "object" || Array.isArray(args)) return json(res, 400, { error: "Requête invalide." });
-        if (name === "admin_set_payment_link") {
+        if (name === "admin_set_payment_link" || name === "admin_set_commission_link") {
           let host = ""; try { const u = new URL(String(args.p_url || "").trim()); if (u.protocol === "https:" && !u.username && !u.password) host = u.hostname.toLowerCase(); } catch {}
           if (!(host === "wave.com" || host.endsWith(".wave.com"))) return json(res, 400, { error: "Ce n'est pas un lien Wave. Collez le lien de paiement créé dans Wave Business (il commence par https://pay.wave.com/)." });
         }
