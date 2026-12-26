@@ -116,6 +116,23 @@ async function overview() {
   return { counts: { profiles, stores, products, orders, pending, delivered }, series: ok ? Object.entries(days).map(([date, v]) => ({ date, ...v })) : [], generatedAt: new Date().toISOString() };
 }
 
+/* Photos des produits d'une boutique supprimée (stockage Supabase : dossier au nom de la boutique). */
+async function removePhotos(storeIds) {
+  let removed = 0, failed = false;
+  for (const id of storeIds) {
+    if (!/^[0-9a-f-]{36}$/i.test(String(id))) continue;
+    for (let turn = 0; turn < 50; turn++) {
+      const list = await sb("/storage/v1/object/list/product-images", { method: "POST", body: JSON.stringify({ prefix: id, limit: 100, offset: 0 }) }).catch(() => null);
+      if (!list || list.status >= 400 || !Array.isArray(list.data)) { failed = true; break; }
+      if (!list.data.length) break;
+      const del = await sb("/storage/v1/object/product-images", { method: "DELETE", body: JSON.stringify({ prefixes: list.data.map(f => id + "/" + f.name) }) }).catch(() => null);
+      if (!del || del.status >= 400) { failed = true; break; }
+      removed += list.data.length;
+    }
+  }
+  return { removed, failed };
+}
+
 /* ---------- HTTP ---------- */
 const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png" };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -272,6 +289,25 @@ const server = http.createServer(async (req, res) => {
       if (p === "/api/overview" && req.method === "GET") return json(res, 200, await overview());
       if (p === "/api/users" && req.method === "GET") { const r = await usersView(url.searchParams); return json(res, r.status, r.data); }
       if (p.startsWith("/api/list/") && req.method === "GET") { const r = await listView(p.slice(10), url.searchParams); return json(res, r.status, r.data); }
+      // --- Suppression de compte : hors de la liste RPC ordinaire, avec mot de passe redemandé pour supprimer ---
+      if (p.startsWith("/api/danger/") && req.method === "POST") {
+        let b = {}; try { b = JSON.parse(await readBody(req)); } catch {}
+        const email = String(b.email || "").trim();
+        if (!email) return json(res, 400, { error: "Écrivez l'adresse e-mail du compte." });
+        const call = (name, args) => sb("/rest/v1/rpc/" + name, { method: "POST", body: JSON.stringify(args) });
+        const refused = r => json(res, 400, { error: r.status === 404 ? "Fonction absente : exécutez d'abord le script 016 dans Supabase." : (r.data?.message || "Erreur Supabase") });
+        if (p === "/api/danger/preview") { const r = await call("admin_account_preview", { p_email: email }); return r.status >= 400 ? refused(r) : json(res, 200, { data: r.data }); }
+        if (p === "/api/danger/delete") {
+          const who = ip(req), wait = locked(who);
+          if (wait) return json(res, 429, { error: `Trop d'essais. Réessayez dans ${wait} minute(s).` });
+          if (!checkPassword(b.password || "")) { fail(who); return json(res, 403, { error: "Mot de passe incorrect : rien n'a été supprimé." }); }
+          const r = await call("admin_delete_account", { p_email: email, p_reason: String(b.reason || "") });
+          if (r.status >= 400) return refused(r);
+          const photos = await removePhotos(r.data.store_ids || []);
+          return json(res, 200, { data: Object.assign({}, r.data, { photos }) });
+        }
+        return json(res, 404, { error: "Introuvable." });
+      }
       if (p.startsWith("/api/rpc/") && req.method === "POST") {
         const name = p.slice(9);
         if (!RPC_ALLOW.has(name)) return json(res, 404, { error: "Action inconnue." });
