@@ -1,0 +1,43 @@
+/* Interface du moteur V-BOT 2.0 */
+#vbot-brain-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+#vbot-brain-actions button{min-height:42px;white-space:normal;line-height:1.25;text-align:left;padding:10px 12px;border-radius:12px}
+#vbot-brain-actions button:first-child{grid-column:1/-1}
+#vbot-brain-form{display:flex;gap:8px;margin-top:12px}
+#vbot-brain-input{min-width:0;flex:1;border:1px solid var(--border,#d8dce4);border-radius:11px;padding:11px 12px;font:inherit;font-size:14px;background:var(--surface,#fff);color:var(--text,#18202b)}
+#vbot-brain-form button{flex:0 0 auto;border:0;border-radius:11px;padding:0 14px;font-weight:700}
+#vbot-brain-actions button:focus-visible,#vbot-brain-form button:focus-visible,#vbot-brain-input:focus-visible{outline:3px solid rgba(32,230,160,.65);outline-offset:2px}
+#vbot-panel .vbot-message{white-space:pre-line}
+.vbot-highlight{outline:3px solid #20e6a0!important;outline-offset:4px!important;box-shadow:0 0 0 7px rgba(32,230,160,.15)!important;scroll-margin:100px}
+/* Sur téléphone, le panneau reste compact pour ne pas cacher la page. */
+@media(max-width:480px){#vbot-brain-actions button{min-height:40px;font-size:13px;padding:8px 10px}#vbot-brain-form button{padding:0 11px}
+  #vbot-panel:has(#vbot-brain-actions>button) .vbot-avatar{height:66px}#vbot-panel:has(#vbot-brain-actions>button) .vbot-avatar svg{height:60px;width:60px}}
+@media(prefers-reduced-motion:reduce){.vbot-highlight{scroll-behavior:auto!important}}
+
+/* ---- V-BOT parle dans une bulle de bande dessinée ---- */
+#vbot-panel.vbot-panel{right:auto!important;bottom:auto!important;width:min(290px,calc(100vw - 16px));max-height:none!important;overflow:visible!important;
+  background:#fff;color:#151a21;border:2.5px solid #151a21;border-radius:22px;box-shadow:0 8px 24px rgba(0,0,0,.22)}
+#vbot-panel::after{content:"";position:absolute;left:calc(var(--tail,50%) - 9px);bottom:-10px;width:15px;height:15px;background:#fff;border:solid #151a21;border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}
+#vbot-panel.is-below::after{bottom:auto;top:-10px;border-width:2.5px 0 0 2.5px}
+#vbot-panel .vbot-avatar,#vbot-panel .vbot-head strong{display:none}
+#vbot-panel .vbot-head{position:absolute;right:4px;top:2px;padding:0;background:none;z-index:1}
+#vbot-panel .vbot-close{color:#151a21;font-size:24px;width:34px;height:34px;line-height:1}
+#vbot-panel .vbot-body{max-height:min(34vh,300px);overflow-y:auto;padding:12px 12px 10px;overscroll-behavior:contain}
+#vbot-panel .vbot-message{margin:0;padding-right:24px;max-height:none;overflow:visible;font-size:14px;line-height:1.4;font-weight:600}
+#vbot-panel #vbot-brain-actions,#vbot-bubble-tools{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+#vbot-panel #vbot-brain-actions:empty{display:none}
+#vbot-panel #vbot-brain-actions button,#vbot-bubble-tools button,#vbot-panel #vbot-guide-controls button{min-height:34px;padding:6px 11px;border-radius:999px;font-size:13px;line-height:1.2;text-align:left;cursor:pointer}
+#vbot-panel .vbot-secondary{background:#f2f4f7;color:#151a21;border:1px solid #c5ccd6}
+#vbot-panel .vbot-primary{background:#087f61;color:#fff;border:1px solid #087f61}
+#vbot-bubble-tools button{background:transparent;border:0;color:#4b5563;text-decoration:underline;padding:4px 6px;min-height:30px}
+#vbot-panel #vbot-brain-form{margin-top:8px;gap:6px}
+#vbot-panel #vbot-brain-form[hidden]{display:none}
+#vbot-panel #vbot-brain-input{background:#fff;color:#151a21;border:1px solid #aab3c0;padding:8px 10px}
+/* Un petit nuage « … » signale qu'il a gardé quelque chose à dire. */
+#vbot-root.vbot-kept #vbot-dock::after,#vbot-root.vbot-kept #vbot-niche::after{content:"…";position:absolute;top:-8px;left:-8px;background:#fff;color:#151a21;border:2px solid #151a21;border-radius:50%;width:24px;height:24px;font:900 15px/16px sans-serif;text-align:center;pointer-events:none}
+/* Menu complet : deux choix par ligne pour que tout se voie d'un coup. */
+#vbot-panel #vbot-brain-actions:has(button:nth-child(4)){display:grid;grid-template-columns:1fr 1fr}
+#vbot-panel #vbot-brain-actions:has(button:nth-child(4)) button{border-radius:14px;text-align:center;padding:5px 7px;font-size:12.5px}
+#vbot-panel #vbot-brain-actions:has(button:nth-child(4)) button:first-child{grid-column:1/-1}
+@media(max-height:620px){#vbot-panel .vbot-body{max-height:44vh}#vbot-panel .vbot-message{font-size:13px}}
+#vbot-panel #vbot-bubble-tools{margin-top:4px}
+#vbot-panel .vbot-body{max-height:min(40vh,320px)}
