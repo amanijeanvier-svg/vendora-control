@@ -65,3 +65,47 @@
     return [c1, c2];
   }
 })();
+/* VENDORA CONTROL — espace discret : suppression d'un compte (chargé avant vc-nav.js).
+   Il n'apparaît dans aucun menu : touchez 5 fois le logo VENDORA CONTROL. */
+(function () {
+  "use strict";
+  const VC = window.VC, { XOF, NUM, h, add, call, act, card, btn, field, input, form, submit, VIEWS } = VC;
+
+  VIEWS.danger = { title: "Suppression de compte", icon: "⚠", async render(root) {
+    const c = card("Supprimer un compte", "Pour un abus, ou à la demande du propriétaire du compte. La suppression est définitive.");
+    const email = input("email", "", { placeholder: "adresse@exemple.com", autocomplete: "off", required: "" });
+    const out = h("div");
+    c.append(form(() => act(async () => {
+      out.replaceChildren(h("p", "muted", "Recherche…"));
+      try { show(out, (await call("/api/danger/preview", { email: email.value.trim() })).data); }
+      catch (e) { out.replaceChildren(); throw e; }
+    }), field("E-mail du compte", email), submit("Voir ce qui sera supprimé")), out);
+    root.append(c);
+  } };
+
+  function show(out, info) {
+    out.replaceChildren();
+    out.append(h("p", "", "Compte : " + info.email));
+    out.append(h("p", "", "Boutique : " + (info.stores.length ? info.stores.join(", ") : "aucune")));
+    out.append(h("p", "", NUM(info.products) + " produit(s) · " + NUM(info.orders) + " commande(s) · " + NUM(info.customers) + " client(s) · " + NUM(info.subscriptions) + " abonnement(s)"));
+    if (info.open_orders) out.append(h("p", "msg", "Attention : " + info.open_orders + " commande(s) non terminée(s). Des acheteurs attendent peut-être leur colis."));
+    if (Number(info.commission_due) > 0) out.append(h("p", "msg", "Attention : commission non reversée de " + XOF(info.commission_due) + "."));
+    if (info.is_admin) return out.append(h("p", "msg", "Compte administrateur : suppression impossible."));
+    const reason = input("text", "", { placeholder: "Ex. : compte de test, demande du vendeur, fraude", maxlength: 300, required: "", minlength: 3 });
+    const confirmEmail = input("email", "", { placeholder: "Retapez l'adresse e-mail", autocomplete: "off", required: "" });
+    const password = input("password", "", { autocomplete: "current-password", required: "" });
+    out.append(form(() => act(async () => {
+      if (confirmEmail.value.trim().toLowerCase() !== String(info.email).toLowerCase()) throw new Error("L'adresse retapée est différente : rien n'a été supprimé.");
+      if (!confirm("Supprimer définitivement " + info.email + " et toutes ses données ?")) return;
+      const r = (await call("/api/danger/delete", { email: info.email, password: password.value, reason: reason.value.trim() })).data;
+      out.replaceChildren(h("p", "", "Compte supprimé : " + r.email + " (" + NUM(r.orders) + " commande(s), " + NUM(r.products) + " produit(s), " + NUM(r.photos.removed) + " photo(s))."));
+      if (r.photos.failed) out.append(h("p", "msg", "Certaines photos n'ont pas pu être effacées : supprimez le dossier de la boutique dans Supabase, Storage, product-images."));
+    }), field("Raison", reason), field("Retapez l'e-mail", confirmEmail), field("Votre mot de passe VENDORA CONTROL", password), submit("Supprimer définitivement")));
+  }
+
+  let taps = 0, timer;
+  document.querySelector("#side .brand").addEventListener("click", () => {
+    clearTimeout(timer); timer = setTimeout(() => { taps = 0; }, 2500);
+    if (++taps >= 5) { taps = 0; VC.render("danger"); }
+  });
+})();
